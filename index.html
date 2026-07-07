@@ -1,0 +1,443 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Мультиплеер на NetplayJS (общий сервер)</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            background: #0a0a1a;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            font-family: 'Segoe UI', Arial, sans-serif;
+            flex-direction: column;
+        }
+        #gameWrapper {
+            background: #14142a;
+            padding: 20px;
+            border-radius: 16px;
+            box-shadow: 0 0 50px rgba(100, 50, 255, 0.15);
+            border: 1px solid #2a2a5a;
+        }
+        canvas {
+            display: block;
+            border-radius: 10px;
+            background: #1a1a2e;
+            width: 900px;
+            height: 550px;
+            cursor: default;
+        }
+        #infoPanel {
+            margin-top: 15px;
+            color: #aaa;
+            font-size: 14px;
+            text-align: center;
+            background: #1a1a36;
+            padding: 10px 24px;
+            border-radius: 30px;
+            border: 1px solid #2a2a5a;
+            display: flex;
+            gap: 20px;
+            align-items: center;
+            flex-wrap: wrap;
+            justify-content: center;
+        }
+        #infoPanel .badge {
+            display: inline-block;
+            padding: 4px 14px;
+            border-radius: 20px;
+            font-size: 13px;
+            font-weight: bold;
+        }
+        #infoPanel .badge.online {
+            background: #1a4a2a;
+            color: #6f6;
+        }
+        #infoPanel .badge.offline {
+            background: #4a1a1a;
+            color: #f66;
+        }
+        #infoPanel .badge.waiting {
+            background: #4a3a1a;
+            color: #ff6;
+        }
+        #playerCount {
+            color: #8af;
+            font-weight: bold;
+            font-size: 18px;
+        }
+        .key-hint {
+            color: #666;
+            font-size: 12px;
+        }
+        .key-hint kbd {
+            background: #2a2a4a;
+            padding: 2px 10px;
+            border-radius: 4px;
+            color: #ccc;
+            border: 1px solid #444;
+        }
+        #roomUrl {
+            color: #6af;
+            font-size: 12px;
+            word-break: break-all;
+            cursor: pointer;
+            text-decoration: underline;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="gameWrapper">
+        <canvas id="gameCanvas" width="900" height="550"></canvas>
+    </div>
+
+    <div id="infoPanel">
+        <span>👥 Игроков: <span id="playerCount">0</span> / 5</span>
+        <span class="badge waiting" id="statusBadge">⏳ Подключение...</span>
+        <span class="key-hint">
+            <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> — ходьба
+        </span>
+        <span id="roomUrl" title="Нажми, чтобы скопировать ссылку">📋 Поделиться</span>
+    </div>
+
+    <!-- Подключаем NetplayJS с CDN -->
+    <script src="https://unpkg.com/netplayjs@0.4.1/dist/netplay.js"></script>
+
+    <script>
+        // ================================================
+        //  КОНФИГУРАЦИЯ
+        // ================================================
+        const MAX_PLAYERS = 5;
+        const PLAYER_RADIUS = 18;
+        const MOVE_SPEED = 4.5;
+        const CANVAS_W = 900;
+        const CANVAS_H = 550;
+
+        // ================================================
+        //  ПОЛУЧАЕМ ЭЛЕМЕНТЫ
+        // ================================================
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const playerCountSpan = document.getElementById('playerCount');
+        const statusBadge = document.getElementById('statusBadge');
+        const roomUrlSpan = document.getElementById('roomUrl');
+
+        // ================================================
+        //  КЛАСС ИГРЫ
+        // ================================================
+        class MultiplayerGame extends netplayjs.Game {
+            static timestep = 1000 / 60;
+            static canvasSize = { width: CANVAS_W, height: CANVAS_H };
+
+            constructor() {
+                super();
+
+                // Состояние игры: все игроки
+                this.state = {
+                    players: {}
+                };
+
+                // ID локального игрока
+                this.myId = null;
+
+                // Цвета для игроков (набор ярких)
+                this.colors = [
+                    '#ff6b6b', '#ffd93d', '#6bcb77', '#4d96ff', '#ff6bb5',
+                    '#a66cff', '#ff8a5c', '#5ce0e6', '#ff4757', '#2ed573'
+                ];
+            }
+
+            // --- ИНИЦИАЛИЗАЦИЯ ---
+            initialize(players) {
+                console.log('Инициализация игры, игроков:', players.length);
+
+                players.forEach((player, index) => {
+                    const id = player.getID();
+                    const color = this.colors[id % this.colors.length];
+
+                    if (player.isLocal()) {
+                        this.myId = id;
+                        statusBadge.textContent = '✅ В игре';
+                        statusBadge.className = 'badge online';
+                    }
+
+                    // Размещаем игроков в случайных местах, но не накладываем друг на друга
+                    let x, y, attempts = 0;
+                    do {
+                        x = PLAYER_RADIUS + Math.random() * (CANVAS_W - PLAYER_RADIUS * 2);
+                        y = PLAYER_RADIUS + Math.random() * (CANVAS_H - PLAYER_RADIUS * 2);
+                        attempts++;
+                    } while (attempts < 50 && this.isOverlapping(x, y));
+
+                    this.state.players[id] = {
+                        x: x || 200 + index * 80,
+                        y: y || 150 + index * 60,
+                        color: color,
+                        id: id,
+                        name: '#' + String(id).slice(-4)
+                    };
+                });
+
+                this.updateUI();
+            }
+
+            // --- ПРОВЕРКА ПЕРЕКРЫТИЯ ---
+            isOverlapping(x, y) {
+                const minDist = PLAYER_RADIUS * 2.5;
+                for (let id in this.state.players) {
+                    const p = this.state.players[id];
+                    const dx = p.x - x;
+                    const dy = p.y - y;
+                    if (dx * dx + dy * dy < minDist * minDist) return true;
+                }
+                return false;
+            }
+
+            // --- ИГРОВОЙ ЦИКЛ ---
+            tick(playerInputs) {
+                for (const [player, input] of playerInputs.entries()) {
+                    const id = player.getID();
+                    const p = this.state.players[id];
+                    if (!p) continue;
+
+                    let dx = 0,
+                        dy = 0;
+                    if (input.pressed['w'] || input.pressed['ArrowUp']) dy -= MOVE_SPEED;
+                    if (input.pressed['s'] || input.pressed['ArrowDown']) dy += MOVE_SPEED;
+                    if (input.pressed['a'] || input.pressed['ArrowLeft']) dx -= MOVE_SPEED;
+                    if (input.pressed['d'] || input.pressed['ArrowRight']) dx += MOVE_SPEED;
+
+                    // Нормализация по диагонали
+                    if (dx !== 0 && dy !== 0) {
+                        dx *= 0.707;
+                        dy *= 0.707;
+                    }
+
+                    p.x = Math.max(PLAYER_RADIUS, Math.min(CANVAS_W - PLAYER_RADIUS, p.x + dx));
+                    p.y = Math.max(PLAYER_RADIUS, Math.min(CANVAS_H - PLAYER_RADIUS, p.y + dy));
+                }
+
+                this.updateUI();
+            }
+
+            // --- ОТРИСОВКА ---
+            draw(canvas) {
+                const ctx = canvas.getContext('2d');
+
+                // Фон
+                const grad = ctx.createRadialGradient(450, 275, 50, 450, 275, 500);
+                grad.addColorStop(0, '#1a1a3e');
+                grad.addColorStop(1, '#0a0a1a');
+                ctx.fillStyle = grad;
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+                // Сетка
+                ctx.strokeStyle = 'rgba(255,255,255,0.03)';
+                ctx.lineWidth = 1;
+                for (let x = 0; x < canvas.width; x += 50) {
+                    ctx.beginPath();
+                    ctx.moveTo(x, 0);
+                    ctx.lineTo(x, canvas.height);
+                    ctx.stroke();
+                }
+                for (let y = 0; y < canvas.height; y += 50) {
+                    ctx.beginPath();
+                    ctx.moveTo(0, y);
+                    ctx.lineTo(canvas.width, y);
+                    ctx.stroke();
+                }
+
+                // Игроки
+                const players = this.state.players;
+                for (let id in players) {
+                    const p = players[id];
+                    if (!p) continue;
+
+                    const isLocal = (id === this.myId);
+
+                    // Тень
+                    ctx.shadowColor = 'rgba(0,0,0,0.5)';
+                    ctx.shadowBlur = 15;
+                    ctx.shadowOffsetY = 4;
+
+                    // Круг
+                    ctx.beginPath();
+                    ctx.arc(p.x, p.y, PLAYER_RADIUS, 0, Math.PI * 2);
+                    ctx.fillStyle = p.color;
+                    ctx.fill();
+
+                    // Обводка (у локального — золотая)
+                    ctx.shadowBlur = 0;
+                    ctx.strokeStyle = isLocal ? '#ffd700' : 'rgba(255,255,255,0.2)';
+                    ctx.lineWidth = isLocal ? 3 : 2;
+                    ctx.stroke();
+
+                    // Свечение для локального
+                    if (isLocal) {
+                        ctx.shadowColor = 'rgba(255,215,0,0.3)';
+                        ctx.shadowBlur = 25;
+                        ctx.beginPath();
+                        ctx.arc(p.x, p.y, PLAYER_RADIUS + 4, 0, Math.PI * 2);
+                        ctx.strokeStyle = 'rgba(255,215,0,0.2)';
+                        ctx.lineWidth = 2;
+                        ctx.stroke();
+                        ctx.shadowBlur = 0;
+                    }
+
+                    // Глаза
+                    ctx.fillStyle = 'white';
+                    ctx.beginPath();
+                    ctx.arc(p.x - 6, p.y - 4, 5, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.beginPath();
+                    ctx.arc(p.x + 6, p.y - 4, 5, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.fillStyle = '#222';
+                    ctx.beginPath();
+                    ctx.arc(p.x - 5, p.y - 2, 2.5, 0, Math.PI * 2);
+                    ctx.fill();
+                    ctx.beginPath();
+                    ctx.arc(p.x + 7, p.y - 2, 2.5, 0, Math.PI * 2);
+                    ctx.fill();
+
+                    // Имя
+                    ctx.shadowBlur = 0;
+                    ctx.fillStyle = isLocal ? '#ffd700' : 'rgba(255,255,255,0.7)';
+                    ctx.font = isLocal ? 'bold 12px Arial' : '11px Arial';
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'bottom';
+                    ctx.fillText(p.name, p.x, p.y - PLAYER_RADIUS - 6);
+
+                    // Метка "Вы"
+                    if (isLocal) {
+                        ctx.fillStyle = 'rgba(255,215,0,0.5)';
+                        ctx.font = '9px Arial';
+                        ctx.textBaseline = 'top';
+                        ctx.fillText('★ ВЫ', p.x, p.y + PLAYER_RADIUS + 4);
+                    }
+                }
+
+                // Если никого нет
+                if (Object.keys(players).length === 0) {
+                    ctx.shadowBlur = 0;
+                    ctx.fillStyle = 'rgba(255,255,255,0.15)';
+                    ctx.font = '26px Arial';
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText('⏳ Ожидание игроков...', canvas.width / 2, canvas.height / 2);
+                }
+            }
+
+            // --- СЕРИАЛИЗАЦИЯ ---
+            serialize() {
+                return this.state;
+            }
+
+            deserialize(value) {
+                this.state = value;
+                this.updateUI();
+            }
+
+            // --- ОБНОВЛЕНИЕ UI ---
+            updateUI() {
+                if (this.state && this.state.players) {
+                    const count = Object.keys(this.state.players).length;
+                    playerCountSpan.textContent = count;
+
+                    // Обновляем статус, если всё ещё ждём
+                    if (statusBadge.textContent === '⏳ Подключение...' && count > 0) {
+                        statusBadge.textContent = '✅ В игре';
+                        statusBadge.className = 'badge online';
+                    }
+                }
+            }
+
+            // --- ПОЛУЧИТЬ ССЫЛКУ НА КОМНАТУ ---
+            getRoomUrl() {
+                // NetplayJS автоматически создаёт комнату, ссылку можно получить через window.location
+                const currentUrl = window.location.href;
+                // Добавляем параметр комнаты (если его нет)
+                if (!currentUrl.includes('#server=')) {
+                    return currentUrl + '#server=https://netplayjs-server-production.up.railway.app';
+                }
+                return currentUrl;
+            }
+        }
+
+        // ================================================
+        //  ЗАПУСК ИГРЫ
+        // ================================================
+        let gameInstance = null;
+
+        try {
+            // Используем RollbackWrapper для плавной игры
+            const wrapper = new netplayjs.RollbackWrapper(MultiplayerGame);
+            wrapper.start();
+
+            // Сохраняем экземпляр для доступа
+            // (NetplayJS не даёт прямой доступ, но мы можем сохранить ссылку через глобальный объект)
+            console.log('🚀 Игра запущена на общем сервере NetplayJS!');
+            console.log('📌 Открой эту же страницу в других вкладках для теста.');
+
+            statusBadge.textContent = '🔄 Подключение к серверу...';
+            statusBadge.className = 'badge waiting';
+
+        } catch (e) {
+            console.error('❌ Ошибка запуска:', e);
+            statusBadge.textContent = '❌ Ошибка подключения';
+            statusBadge.className = 'badge offline';
+        }
+
+        // ================================================
+        //  КОПИРОВАНИЕ ССЫЛКИ
+        // ================================================
+        roomUrlSpan.addEventListener('click', function() {
+            const url = window.location.href;
+            if (navigator.clipboard) {
+                navigator.clipboard.writeText(url).then(() => {
+                    this.textContent = '✅ Скопировано!';
+                    setTimeout(() => {
+                        this.textContent = '📋 Поделиться';
+                    }, 2000);
+                }).catch(() => {
+                    // fallback
+                    prompt('Скопируй ссылку вручную:', url);
+                });
+            } else {
+                prompt('Скопируй ссылку вручную:', url);
+            }
+        });
+
+        // ================================================
+        //  ПРОВЕРКА СТАТУСА ПОДКЛЮЧЕНИЯ (каждые 3 сек)
+        // ================================================
+        let checkCount = 0;
+        const statusCheck = setInterval(() => {
+            checkCount++;
+            const count = parseInt(playerCountSpan.textContent) || 0;
+
+            if (count > 0 && statusBadge.textContent.includes('Подключение')) {
+                statusBadge.textContent = '✅ В игре';
+                statusBadge.className = 'badge online';
+                clearInterval(statusCheck);
+            }
+
+            // Если через 15 секунд никого нет — показываем предупреждение
+            if (checkCount > 10 && count === 0) {
+                if (statusBadge.textContent.includes('Подключение')) {
+                    statusBadge.textContent = '⏳ Ожидание... (сервер может быть занят)';
+                    statusBadge.className = 'badge waiting';
+                }
+            }
+        }, 3000);
+    </script>
+</body>
+</html>
